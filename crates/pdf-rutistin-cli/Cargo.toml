@@ -1,0 +1,17 @@
+[package]
+name = "pdf-rutistin-cli"
+description = "Command-line PDF size optimiser."
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pdf-rutistin"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+toml.workspace = true
+pdf-rutistin.workspace = true
+clap = { version = "4.6.10", features = ["derive", "string", "wrap_help"] }
+trash = "5.4.2"
+walkdir = "3.1.1"

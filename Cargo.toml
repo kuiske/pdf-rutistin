@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/pdf-rutistin", "crates/pdf-rutistin-cli", "crates/pdf-rutistin-wasm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+toml = "1.2.3"
+pdf-rutistin = { path = "crates/pdf-rutistin" }

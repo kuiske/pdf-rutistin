@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Rutistin</title>
+<style>
+  :root {
+    --bg: #f5f1e9; --panel: #fffcf6; --sunken: #efe9de; --text: #24201b; --muted: #74695b; --line: #e2d9c9;
+    --accent: #7c2f2a; --accent-text: #fff8f2; --accent-soft: #f1dfd9;
+    --good: #2f5d4e; --bad: #a3261d; --changed: #a9671b;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #171512; --panel: #1f1c18; --sunken: #282420; --text: #eee7da; --muted: #a39887; --line: #38322a;
+      --accent: #e0938a; --accent-text: #1d1210; --accent-soft: #3a2522;
+      --good: #8cc9b2; --bad: #f08a80; --changed: #e5a75a;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.5 var(--serif); font-variant-numeric: oldstyle-nums; }
+  button, select, input { font: inherit; color: inherit; }
+  h1, h2 { font-weight: 600; letter-spacing: .005em; margin: 0; }
+
+  .layout { display: grid; gap: 28px; max-width: 1280px; margin: 0 auto; padding: 28px 16px 48px; }
+  @media (min-width: 900px) {
+    .layout { grid-template-columns: minmax(340px, 410px) 1fr; padding: 36px 32px 48px; align-items: start; }
+    .controls { position: sticky; top: 20px; max-height: calc(100vh - 40px); overflow-y: auto; padding-right: 6px; }
+  }
+
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .controls > * + * { margin-top: 16px; }
+  .eyebrow { letter-spacing: .08em; color: var(--muted); font-variant: all-small-caps; font-size: 17px; }
+
+  #drop { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; text-align: center;
+          min-height: 46vh; cursor: pointer; border-style: dashed; border-width: 2px; padding: 32px 20px;
+          border-color: color-mix(in srgb, var(--muted) 55%, transparent);
+          transition: border-color .15s, background .15s; }
+  @media (min-width: 900px) { #drop { min-height: calc(100vh - 72px); } }
+  .over #drop, #drop:hover { border-color: var(--accent); background: var(--accent-soft); }
+  #drop strong { font-size: clamp(22px, 3vw, 32px); font-weight: 500; overflow-wrap: anywhere; }
+  #drop span { color: var(--muted); max-width: 30em; }
+  #drop.has-file { border-style: solid; }
+  #file { display: none; }
+  .file-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+  .another { font-size: 16px; font-weight: 400; }
+  /* On one column, the drop zone / progress / result come first. */
+  @media (max-width: 899px) { .output { order: -1; } }
+
+  .profile-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .profile-head select { font-size: 19px; font-weight: 600; background: transparent; border: 0; border-bottom: 1px solid var(--line);
+                         padding: 0 2px; cursor: pointer; }
+  .badge { font-size: 14px; color: var(--changed); font-style: italic; }
+  #summary { margin: 12px 0 14px; padding-left: 1.1em; }
+  #summary li { margin: 3px 0; }
+  #summary li::marker { color: var(--accent); }
+
+  .link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline;
+          text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  .link:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+
+  #advanced { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 6px; }
+  #settings fieldset { border: 0; border-top: 1px solid var(--line); padding: 10px 0 0; margin: 12px 0 0; min-width: 0; }
+  #settings fieldset:first-child { border-top: 0; margin-top: 0; }
+  legend { font-variant: all-small-caps; letter-spacing: .06em; color: var(--muted); padding: 0 6px 0 0; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; padding: 6px 0; align-items: center; }
+  .row label { font-weight: 600; font-size: 16px; }
+  .row small { grid-column: 1 / -1; color: var(--muted); font-size: 14px; line-height: 1.4; }
+  .row.changed label::after { content: " · changed"; color: var(--changed); font-weight: 400; font-style: italic; }
+  .row input[type=number], .row select { background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+  .row input[type=number] { width: 6.5em; font-variant-numeric: lining-nums tabular-nums; }
+  .row.changed input, .row.changed select { border-color: var(--changed); }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  code { font: .86em var(--mono); background: var(--sunken); padding: 0 3px; border-radius: 3px; }
+
+  #password-row label { display: block; font-weight: 600; margin-bottom: 4px; }
+  #password { width: 100%; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+
+  #go { width: 100%; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-text); font-size: 20px;
+        font-weight: 600; padding: 12px; cursor: pointer; letter-spacing: .02em; transition: filter .15s; }
+  #go:hover:not(:disabled) { filter: brightness(1.08); }
+  #go:disabled { opacity: .45; cursor: default; }
+
+  /* ---- Output pane ---- */
+  .output { min-width: 0; }
+  .state { animation: fade .25s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } }
+
+  .working h2, .done h2 { font-size: 22px; overflow-wrap: anywhere; }
+  .phases { list-style: none; padding: 0; margin: 18px 0 0; }
+  .phases li { display: grid; grid-template-columns: 22px 1fr auto; gap: 0 10px; align-items: center; padding: 6px 0; color: var(--muted); }
+  .phases li.current { color: var(--text); }
+  .phases li .tick::before { content: "✓"; color: var(--good); }
+  .phases li.current .tick::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+                                     border: 2px solid var(--accent); border-right-color: transparent; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .phases .count { font-variant-numeric: lining-nums tabular-nums; font-size: 15px; }
+  .bar { grid-column: 2 / -1; height: 4px; background: var(--sunken); border-radius: 2px; overflow: hidden; margin-top: 4px; }
+  .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+  .elapsed { color: var(--muted); margin-top: 14px; font-variant-numeric: lining-nums tabular-nums; }
+
+  .headline { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 28px; margin: 8px 0 18px; }
+  .saved { font-size: clamp(48px, 7vw, 76px); line-height: .95; font-weight: 600; color: var(--good); font-variant-numeric: lining-nums; }
+  .saved.worse { color: var(--bad); }
+  .sizes { color: var(--muted); }
+  .sizes b { color: var(--text); font-weight: 600; }
+  .compare { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; margin: 0 0 20px; font-size: 15px; color: var(--muted); }
+  .compare div { height: 12px; border-radius: 3px; background: var(--muted); opacity: .35; min-width: 2px; }
+  .compare div.after { background: var(--good); opacity: 1; }
+  .download { display: inline-block; background: var(--accent); color: var(--accent-text); text-decoration: none; border-radius: 10px;
+              padding: 10px 22px; font-weight: 600; font-size: 18px; }
+  .stale { margin: 0 0 16px; padding: 8px 12px; border-left: 3px solid var(--changed); background: var(--sunken); font-style: italic; }
+  .error { color: var(--bad); }
+
+  .report { margin-top: 26px; }
+  details { border-top: 1px solid var(--line); padding: 7px 0; }
+  summary { cursor: pointer; }
+  summary small { color: var(--muted); }
+  pre { font: 12.5px/1.45 var(--mono); overflow-x: auto; margin: 8px 0 4px; padding: 10px 12px; background: var(--sunken); border-radius: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="controls">
+    <section class="card">
+      <div class="profile-head">
+        <span class="eyebrow">Profile</span>
+        <select id="profile" aria-label="Profile"></select>
+        <span class="badge" id="customised" hidden>customised</span>
+      </div>
+      <ul id="summary"></ul>
+      <div class="actions">
+        <button id="edit" class="link" type="button" aria-expanded="false" aria-controls="advanced">Edit settings…</button>
+      </div>
+      <div id="advanced" hidden>
+        <!-- Filled in from the engine's settings schema. -->
+        <form id="settings" onsubmit="return false"></form>
+        <div class="actions" style="margin-top: 12px">
+          <button id="reset" class="link" type="button" disabled>Reset to profile</button>
+          <button id="export" class="link" type="button">Download as CLI profile (.toml)</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="password-row" hidden>
+      <label for="password">This PDF is encrypted. Password:</label>
+      <input id="password" type="password" autocomplete="off">
+    </section>
+
+    <button id="go" type="button" disabled>Squeeze</button>
+  </aside>
+
+  <main class="output" id="output" aria-live="polite">
+    <label class="state card" id="drop">
+      <strong id="drop-title">Drop a PDF here, or click to choose one</strong>
+      <span id="drop-hint">It's recompressed right here in your browser; nothing is uploaded anywhere.</span>
+      <input id="file" type="file" accept="application/pdf,.pdf">
+    </label>
+
+    <div class="state working" id="working" hidden>
+      <h2 id="working-name"></h2>
+      <ul class="phases" id="phases"></ul>
+      <div class="elapsed" id="elapsed"></div>
+    </div>
+
+    <div class="state done" id="done" hidden>
+      <h2 class="file-head"><span id="done-name"></span> <label class="link another">choose another file<input type="file" accept="application/pdf,.pdf" data-pick hidden></label></h2>
+      <div class="headline">
+        <div class="saved" id="saved"></div>
+        <div class="sizes" id="sizes"></div>
+      </div>
+      <div class="compare" id="compare"></div>
+      <p class="stale" id="stale" hidden>Settings have changed since this result: squeeze again to update it.</p>
+      <a class="download" id="download" download>Download</a>
+      <div class="report" id="report"></div>
+    </div>
+
+    <div class="state" id="failed" hidden>
+      <h2 class="error" id="error"></h2>
+      <p><label class="link another">Choose another file<input type="file" accept="application/pdf,.pdf" data-pick hidden></label></p>
+    </div>
+  </main>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

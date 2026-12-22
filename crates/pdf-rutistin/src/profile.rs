@@ -98,6 +98,9 @@ crate::settings! {
         pub remove_links: bool,
         /// Merge byte-identical streams (fonts, images, ICC profiles…).
         pub deduplicate_streams: bool,
+        /// Drop tables that PDF viewers don't use (text shaping, kerning, names…)
+        /// from embedded TrueType and OpenType fonts. Text looks the same.
+        pub strip_font_tables: bool,
         /// Recompress Flate streams at maximum compression.
         pub recompress_flate: bool,
         /// Flate encoder for everything this tool compresses.
@@ -132,6 +135,7 @@ impl Profile {
             remove_structure_tree: false,
             remove_links: false,
             deduplicate_streams: true,
+            strip_font_tables: true,
             recompress_flate: true,
             flate_encoder: FlateEncoder::default_for_build(),
             object_streams: true,
@@ -284,6 +288,9 @@ impl Profile {
         let mut structure = Vec::new();
         if self.deduplicate_streams {
             structure.push("merges duplicate data");
+        }
+        if self.strip_font_tables {
+            structure.push("trims unused tables from fonts");
         }
         if self.recompress_flate {
             structure.push("recompresses everything else");

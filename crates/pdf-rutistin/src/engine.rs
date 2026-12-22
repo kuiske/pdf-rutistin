@@ -2,6 +2,7 @@
 //! a [`Report`].
 
 use crate::deflate::FlateEncoder;
+use crate::fonts;
 use crate::images::{self, ImageJob, Outcome};
 use crate::placement::{self, resolve, resolve_dict};
 use crate::profile::Profile;
@@ -21,6 +22,7 @@ pub struct Stats {
     pub images_grayscaled: usize,
     pub images_removed: usize,
     pub image_errors: usize,
+    pub fonts_trimmed: usize,
     pub streams_recompressed: usize,
     pub streams_deduplicated: usize,
     pub objects_removed: usize,
@@ -33,13 +35,14 @@ impl fmt::Display for Stats {
         write!(
             f,
             "images: {} seen, {} recompressed ({} downsampled, {} grayscaled), {} removed, {} failed; \
-             streams: {} recompressed, {} deduplicated; {} metadata items and {} unused objects removed",
+             fonts: {} trimmed; streams: {} recompressed, {} deduplicated; {} metadata items and {} unused objects removed",
             self.images_seen,
             self.images_recompressed,
             self.images_downsampled,
             self.images_grayscaled,
             self.images_removed,
             self.image_errors,
+            self.fonts_trimmed,
             self.streams_recompressed,
             self.streams_deduplicated,
             self.metadata_items_removed,
@@ -75,6 +78,7 @@ pub fn load(input: &[u8], password: Option<&str>) -> Result<Document> {
 pub enum Phase {
     Reading,
     Cleaning,
+    Fonts,
     Images,
     Streams,
     Writing,
@@ -85,6 +89,7 @@ impl Phase {
         match self {
             Phase::Reading => "Reading the PDF",
             Phase::Cleaning => "Removing metadata and unused objects",
+            Phase::Fonts => "Trimming fonts",
             Phase::Images => "Recompressing images",
             Phase::Streams => "Recompressing other streams",
             Phase::Writing => "Writing the output",
@@ -148,6 +153,13 @@ pub fn optimise_with_progress(
     if profile.deduplicate_streams {
         rep.section("Duplicate streams (merged)");
         stats.streams_deduplicated = deduplicate_streams(&mut doc, &kinds_before, &mut rep);
+    }
+
+    if profile.strip_font_tables {
+        phase(progress, Phase::Fonts);
+        rep.section("Font tables (unused ones removed)");
+        stats.fonts_trimmed =
+            strip_font_tables(&mut doc, &kinds_before, profile.flate_encoder, &mut rep);
     }
 
     rep.section("Images");
@@ -278,69 +290,69 @@ fn classify(doc: &Document) -> HashMap<ObjectId, Kind> {
 
     for (id, obj) in &doc.objects {
         find_icc(obj, &mut out, doc);
-        let dict = match obj {
-            Object::Dictionary(d) => d,
-            Object::Stream(s) => &s.dict,
-            _ => continue,
-        };
-        let ty = dict.get(b"Type").and_then(Object::as_name).unwrap_or(b"");
-        let subtype = dict
-            .get(b"Subtype")
-            .and_then(Object::as_name)
-            .unwrap_or(b"");
-        match ty {
-            b"FontDescriptor" => {
-                let font = dict.get(b"FontName").map(show).unwrap_or_default();
-                for key in [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"] {
-                    if let Some(f) = refd(dict.get(key).ok()) {
-                        let sub = doc
-                            .get_object(f)
-                            .ok()
-                            .and_then(|s| s.as_stream().ok())
-                            .and_then(|s| s.dict.get(b"Subtype").ok())
-                            .map(|s| format!(" {}", show(s)))
-                            .unwrap_or_default();
-                        out.insert(
-                            f,
-                            kind("font", format!("font program /{}{sub} ({font})", name(key))),
-                        );
-                    }
-                }
-                if let Some(c) = refd(dict.get(b"CIDSet").ok()) {
-                    out.insert(c, kind("font", format!("CIDSet ({font})")));
-                }
-            }
-            b"Font" => {
-                let font = dict
-                    .get(b"BaseFont")
-                    .map(show)
-                    .unwrap_or_else(|_| format!("Type 3 font {}", oid(*id)));
-                if let Some(t) = refd(dict.get(b"ToUnicode").ok()) {
-                    out.insert(t, kind("font", format!("ToUnicode CMap ({font})")));
-                }
-                if let Some(e) = refd(dict.get(b"Encoding").ok())
-                    && doc.get_object(e).is_ok_and(|o| o.as_stream().is_ok())
-                {
-                    out.insert(e, kind("font", format!("encoding CMap ({font})")));
-                }
-                if let Some(cp) = dict
-                    .get(b"CharProcs")
-                    .ok()
-                    .and_then(|c| resolve_dict(doc, c))
-                {
-                    for (glyph, r) in cp.iter() {
-                        if let Object::Reference(g) = r {
+        // Fonts and their descriptors may be written inline in other objects.
+        each_dict(obj, &mut |dict| {
+            let ty = dict.get(b"Type").and_then(Object::as_name).unwrap_or(b"");
+            match ty {
+                b"FontDescriptor" => {
+                    let font = dict.get(b"FontName").map(show).unwrap_or_default();
+                    for key in [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"] {
+                        if let Some(f) = refd(dict.get(key).ok()) {
+                            let sub = doc
+                                .get_object(f)
+                                .ok()
+                                .and_then(|s| s.as_stream().ok())
+                                .and_then(|s| s.dict.get(b"Subtype").ok())
+                                .map(|s| format!(" {}", show(s)))
+                                .unwrap_or_default();
                             out.insert(
-                                *g,
-                                kind("font", format!("Type 3 glyph /{} ({font})", name(glyph))),
+                                f,
+                                kind("font", format!("font program /{}{sub} ({font})", name(key))),
                             );
                         }
                     }
+                    if let Some(c) = refd(dict.get(b"CIDSet").ok()) {
+                        out.insert(c, kind("font", format!("CIDSet ({font})")));
+                    }
                 }
+                b"Font" => {
+                    let font = dict
+                        .get(b"BaseFont")
+                        .map(show)
+                        .unwrap_or_else(|_| format!("Type 3 font {}", oid(*id)));
+                    if let Some(t) = refd(dict.get(b"ToUnicode").ok()) {
+                        out.insert(t, kind("font", format!("ToUnicode CMap ({font})")));
+                    }
+                    if let Some(e) = refd(dict.get(b"Encoding").ok())
+                        && doc.get_object(e).is_ok_and(|o| o.as_stream().is_ok())
+                    {
+                        out.insert(e, kind("font", format!("encoding CMap ({font})")));
+                    }
+                    if let Some(cp) = dict
+                        .get(b"CharProcs")
+                        .ok()
+                        .and_then(|c| resolve_dict(doc, c))
+                    {
+                        for (glyph, r) in cp.iter() {
+                            if let Object::Reference(g) = r {
+                                out.insert(
+                                    *g,
+                                    kind("font", format!("Type 3 glyph /{} ({font})", name(glyph))),
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        if let Object::Stream(_) = obj {
+        });
+        if let Object::Stream(s) = obj {
+            let dict = &s.dict;
+            let ty = dict.get(b"Type").and_then(Object::as_name).unwrap_or(b"");
+            let subtype = dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .unwrap_or(b"");
             out.entry(*id).or_insert_with(|| match (ty, subtype) {
                 (_, b"Image") => kind("image", "image"),
                 (_, b"Form") => kind("form XObject", "form XObject"),
@@ -1126,6 +1138,123 @@ fn deduplicate_streams(
     remap.len()
 }
 
+/// Call `f` with every dictionary in `o`, including inline (nested) ones.
+fn each_dict<'a>(o: &'a Object, f: &mut impl FnMut(&'a Dictionary)) {
+    let dict = match o {
+        Object::Array(a) => return a.iter().for_each(|x| each_dict(x, f)),
+        Object::Dictionary(d) => d,
+        Object::Stream(s) => &s.dict,
+        _ => return,
+    };
+    f(dict);
+    dict.iter().for_each(|(_, v)| each_dict(v, f));
+}
+
+/// Font programs of the fonts offered to form fields (`/AcroForm /DR`).
+/// Viewers lay out new text with these, so they need their shaping tables.
+fn form_font_files(doc: &Document) -> HashSet<ObjectId> {
+    let sub =
+        |d: &Dictionary, key: &[u8]| d.get(key).ok().and_then(|o| resolve_dict(doc, o)).cloned();
+    let mut out = HashSet::new();
+    let Some(fonts) = doc
+        .catalog()
+        .ok()
+        .and_then(|c| sub(c, b"AcroForm"))
+        .and_then(|f| sub(&f, b"DR"))
+        .and_then(|r| sub(&r, b"Font"))
+    else {
+        return out;
+    };
+    for (_, font) in fonts.iter() {
+        let Some(font) = resolve_dict(doc, font) else {
+            continue;
+        };
+        let descendant = font
+            .get(b"DescendantFonts")
+            .ok()
+            .and_then(|d| resolve(doc, d).as_array().ok())
+            .and_then(|a| resolve_dict(doc, a.first()?));
+        if let Some(descriptor) = sub(descendant.unwrap_or(font), b"FontDescriptor") {
+            out.extend(
+                [b"FontFile2".as_slice(), b"FontFile3"]
+                    .iter()
+                    .filter_map(|key| descriptor.get(key).ok()?.as_reference().ok()),
+            );
+        }
+    }
+    out
+}
+
+/// Remove tables PDF viewers don't use from TrueType/OpenType font programs.
+fn strip_font_tables(
+    doc: &mut Document,
+    kinds: &HashMap<ObjectId, Kind>,
+    encoder: FlateEncoder,
+    rep: &mut Report,
+) -> usize {
+    let mut files: BTreeMap<ObjectId, &'static [u8]> = BTreeMap::new();
+    for obj in doc.objects.values() {
+        each_dict(obj, &mut |d| {
+            for key in [b"FontFile2".as_slice(), b"FontFile3"] {
+                if let Ok(Object::Reference(id)) = d.get(key) {
+                    files.insert(*id, key);
+                }
+            }
+        });
+    }
+    let in_forms = form_font_files(doc);
+
+    // (id, FontFile key, old size, uncompressed size, compressed, removed tables)
+    let trimmed: Vec<_> = files
+        .into_par_iter()
+        .filter(|(id, _)| !in_forms.contains(id))
+        .filter_map(|(id, key)| {
+            let s = doc.get_object(id).ok()?.as_stream().ok()?;
+            let raw = match s.filters().unwrap_or_default().as_slice() {
+                [] => s.content.clone(),
+                [f] if *f == b"FlateDecode" && !s.dict.has(b"DecodeParms") => inflate(&s.content)?,
+                _ => return None,
+            };
+            let stripped = fonts::strip_tables(&raw)?;
+            let new = encoder.compress(&stripped.data).ok()?;
+            let old_len = s.content.len();
+            (new.len() < old_len).then_some((
+                id,
+                key,
+                old_len,
+                stripped.data.len(),
+                new,
+                stripped.removed,
+            ))
+        })
+        .collect();
+
+    let n = trimmed.len();
+    for (id, key, old_len, raw_len, new, removed) in trimmed {
+        rep.line(format!("{} {}", oid(id), label(kinds, id)));
+        let tables: Vec<String> = removed
+            .iter()
+            .map(|(tag, len)| format!("{tag} {}", human(*len)))
+            .collect();
+        rep.detail(format!("removed (uncompressed): {}", tables.join(", ")));
+        rep.detail(format!(
+            "→ {} → {} ({})",
+            human(old_len),
+            human(new.len()),
+            change(old_len, new.len())
+        ));
+        if let Ok(Object::Stream(s)) = doc.get_object_mut(id) {
+            s.dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+            if key == b"FontFile2" {
+                s.dict.set("Length1", raw_len as i64);
+            }
+            s.set_content(new);
+            s.allows_compression = false;
+        }
+    }
+    n
+}
+
 enum StreamPlan {
     Recompress { content: Vec<u8>, plain: bool },
     Skip(String),
@@ -1150,8 +1279,8 @@ fn recompress_streams(
                 .get(b"Subtype")
                 .and_then(Object::as_name)
                 .is_ok_and(|n| n == b"Image");
-            // The image pass marks streams it wrote as final.
-            if is_image && !s.allows_compression {
+            // The image and font passes mark streams they wrote as final.
+            if !s.allows_compression {
                 return None;
             }
             let filters = s.filters().unwrap_or_default();
@@ -1277,4 +1406,92 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
         .read_to_end(&mut out)
         .ok()?;
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::tests::fake_font;
+    use lopdf::{Stream, dictionary};
+
+    /// A PDF with one Type0 font whose CIDFont and descriptor are inline.
+    fn pdf_with_inline_font(in_form: bool) -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let program = fake_font(&[(b"GPOS", 50_000), (b"glyf", 3000), (b"head", 54)]);
+        let file = doc.add_object(Stream::new(
+            dictionary! { "Length1" => program.len() as i64 },
+            program,
+        ));
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Test", "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![dictionary! {
+                "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "Test",
+                "FontDescriptor" => dictionary! {
+                    "Type" => "FontDescriptor", "FontName" => "Test", "FontFile2" => file,
+                },
+            }.into()],
+        });
+        let pages = doc.new_object_id();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        });
+        doc.set_object(
+            pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+        );
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages };
+        if in_form {
+            catalog.set(
+                "AcroForm",
+                dictionary! { "DR" => dictionary! { "Font" => dictionary! { "F1" => font } } },
+            );
+        }
+        let catalog = doc.add_object(catalog);
+        doc.trailer.set("Root", catalog);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    /// The only font program in `pdf`: its /Length1 and uncompressed size.
+    fn font_program(pdf: &[u8]) -> (i64, usize) {
+        let doc = load(pdf, None).unwrap();
+        let kinds = classify(&doc);
+        let (id, _) = kinds
+            .iter()
+            .find(|(_, k)| k.label.starts_with("font program"))
+            .expect("inline descriptor is classified as a font");
+        assert_eq!(kinds[id].category, "font");
+        let s = doc.get_object(*id).unwrap().as_stream().unwrap();
+        let length1 = s.dict.get(b"Length1").unwrap().as_i64().unwrap();
+        (length1, inflate(&s.content).unwrap().len())
+    }
+
+    #[test]
+    fn font_tables_are_stripped_only_when_enabled() {
+        let input = pdf_with_inline_font(false);
+        let run = |strip_font_tables| {
+            let profile = Profile {
+                strip_font_tables,
+                ..Profile::web()
+            };
+            font_program(&optimise(&input, &profile, None).unwrap().output)
+        };
+        let (length1, size) = run(true);
+        assert!(size < 4000);
+        assert_eq!(length1 as usize, size);
+        let (length1, size) = run(false);
+        assert!(size > 50_000);
+        assert_eq!(length1 as usize, size);
+    }
+
+    #[test]
+    fn form_field_fonts_keep_their_tables() {
+        let output = optimise(&pdf_with_inline_font(true), &Profile::web(), None)
+            .unwrap()
+            .output;
+        assert!(font_program(&output).1 > 50_000);
+    }
 }

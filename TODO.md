@@ -2,6 +2,13 @@
 
 ## Font subsetting
 
+Done so far: `strip_font_tables` (on by default) drops tables that viewers don't
+use (`GPOS`, `GSUB`, `name`…) from TrueType/OpenType fonts, in `src/fonts.rs`.
+That needs no glyph usage, and also helps fonts that are already subset: some
+producers empty the unused glyphs but leave the layout tables, which can be most
+of the font. What's left below is removing the glyphs themselves; make it a
+separate setting (e.g. `subset_fonts`).
+
 Gain depends on the input: all 208 embedded fonts in the four real-world test
 PDFs (Numbers license, NI manuals, DaVinci Resolve manual) were already subset
 (`ABCDEF+` prefix). It pays off for fully embedded fonts (some Office exports,
@@ -28,7 +35,9 @@ Steps:
    - Bare CFF (`/FontFile3`): wrap into minimal OpenType first.
    - Non-Identity CMaps: skip.
 3. **Bookkeeping.** Add the `ABCDEF+` prefix to `/BaseFont` and `/FontName`;
-   skip fonts that already have one.
+   skip fonts that already have one. The reverse doesn't hold: fonts without a
+   prefix (e.g. named `CIDFont+F1`) may already have their unused glyphs emptied,
+   so compare sizes before keeping the result.
 4. **Testing.** Render-compare with mutool (PSNR, as in the existing scratch
    scripts) and compare text extraction.
 

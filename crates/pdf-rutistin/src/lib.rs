@@ -9,6 +9,7 @@
 
 pub mod deflate;
 pub mod engine;
+pub mod fonts;
 pub mod images;
 pub mod placement;
 pub mod profile;
